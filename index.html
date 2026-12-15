@@ -166,7 +166,18 @@ a { color: var(--accent); }
 .add-label { font-family: var(--f-display); letter-spacing: .06em; font-size: .95rem; color: var(--muted); }
 .add-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.3fr) auto; gap: 8px; }
 .add-row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; }
-@media (max-width: 640px) { .add-row, .add-row2 { grid-template-columns: minmax(0, 1fr); } }
+.add-row3 { display: grid; grid-template-columns: minmax(0, 1fr) 120px minmax(0, 2fr); gap: 8px; }
+@media (max-width: 640px) { .add-row, .add-row2, .add-row3 { grid-template-columns: minmax(0, 1fr); } }
+.fill-status { font-size: .8rem; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.fill-status[data-s="busy"]::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+.fill-status[data-s="ok"] { color: var(--ok); }
+.fill-status[data-s="err"] { color: var(--warn); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.missing { display: grid; gap: 4px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 6px; font-size: .86rem; }
+.missing label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.missing input { margin-top: 3px; accent-color: var(--accent); }
+.missing a { color: var(--ink); }
+.chip.ver { font-variant-numeric: tabular-nums; }
 .field { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 .field:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
 .field.mono { font-family: var(--f-mono); font-size: .86rem; }
@@ -423,6 +434,12 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
       <div class="hint">Links whose author matches get a "Mine" badge and show up under My uploads. Use commas for more than one name, e.g. 8BitBoar, BoarWorks.</div>
       <div class="tm-add"><input class="field" id="sAuthor" maxlength="120" autocomplete="off"><button class="btn" type="submit">Save</button></div>
     </form>
+    <form style="display:grid;gap:6px" id="nexusForm">
+      <label class="lbl" for="sNexus">Nexus Mods API key</label>
+      <div class="hint">Lets a pasted Nexus link fill in the mod's name, author, summary, version and category. On Nexus Mods, open your account settings, go to API Keys, and copy the Personal API Key at the bottom. It's kept in this browser only, like your GitHub token.</div>
+      <div class="tm-add"><input class="field mono" id="sNexus" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your personal API key"><button class="btn" type="submit">Save</button></div>
+      <div class="hint" id="sNexusState"></div>
+    </form>
     <dl class="kv">
       <dt>Data repo</dt><dd><a id="sRepo" href="#" target="_blank" rel="noopener"></a></dd>
       <dt>File</dt><dd id="sFile"></dd>
@@ -510,7 +527,13 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
   (function readQuery() {
     try {
       const q = new URLSearchParams(location.search);
-      if (q.get("add")) state.quick = { url: q.get("add"), title: q.get("title") || "", author: q.get("author") || "" };
+      if (q.get("add")) {
+        let reqs = [];
+        try { reqs = JSON.parse(q.get("reqs") || "[]"); } catch (e) {}
+        state.quick = { url: q.get("add"), title: q.get("title") || "", author: q.get("author") || "", summary: q.get("sum") || "",
+          version: q.get("ver") || "", category: q.get("cat") || "",
+          reqs: (Array.isArray(reqs) ? reqs : []).filter((r) => r && typeof r.url === "string").slice(0, 20).map((r) => ({ name: String(r.name || "").slice(0, 120), url: r.url })) };
+      }
       if (q.has("add") || q.has("title")) history.replaceState(null, "", location.pathname + location.hash);
     } catch (e) {}
   })();
@@ -769,7 +792,155 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
       el: wrap,
       get() { return items.map((r) => { const hit = hitOf(r); return { id: r.id, name: (hit ? linkLabel(hit) : r.name).slice(0, 200) }; }); },
       reset() { items.length = 0; input.value = ""; close(); draw(); },
+      addItem(r) { if (r && r.id && r.id !== selfId && !items.some((x) => x.id === r.id)) { items.push({ id: r.id, name: r.name }); draw(); } },
     };
+  }
+
+  /* ===== filling in mod details from a link ===== */
+  const verLabel = (v) => (/^\d/.test(v) ? "v" + v : v);
+  // A stable key for "the same mod" even when the address differs (tabs, ?query, trailing slash).
+  function modKey(url) {
+    try {
+      const u = new URL(url), host = u.hostname.replace(/^www\./, "").toLowerCase();
+      const nx = /nexusmods\.com$/.test(host) && u.pathname.match(/^\/([^/]+)\/mods\/(\d+)/i);
+      if (nx) return `nx:${nx[1].toLowerCase()}/${nx[2]}`;
+      if (/steamcommunity\.com$/.test(host) && u.searchParams.get("id")) return "st:" + u.searchParams.get("id");
+      const gh = /^github\.com$/.test(host) && u.pathname.match(/^\/([^/]+)\/([^/]+)/);
+      if (gh) return `gh:${gh[1].toLowerCase()}/${gh[2].toLowerCase().replace(/\.git$/, "")}`;
+      return host + u.pathname.replace(/\/+$/, "").toLowerCase();
+    } catch (e) { return url; }
+  }
+  function plainText(html) {
+    const t = document.createElement("textarea");
+    t.innerHTML = String(html || "").replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\[\/?[a-z]+[^\]]*\]/gi, " ");
+    return t.value.replace(/\s+/g, " ").trim();
+  }
+  const nexusKey = () => store.get("ll.nexusKey") || "";
+  const nexusCats = new Map();
+  async function fetchNexus(url) {
+    const m = new URL(url).pathname.match(/^\/([^/]+)\/mods\/(\d+)/i);
+    if (!m) return null;
+    const key = nexusKey();
+    if (!key) throw new Error("Add your Nexus API key in Settings to fill this in automatically.");
+    const get = async (p) => {
+      let r;
+      try { r = await fetch("https://api.nexusmods.com/v1/" + p, { headers: { apikey: key, Accept: "application/json" } }); }
+      catch (e) { throw new Error("Couldn't reach Nexus from this page. Fill it in by hand, or use the bookmark button."); }
+      if (r.status === 401 || r.status === 403) throw new Error("Nexus didn't accept your API key. Check it in Settings.");
+      if (r.status === 404) throw new Error("Nexus couldn't find that mod. It may be hidden or removed.");
+      if (r.status === 429) throw new Error("Nexus says too many lookups for now. Try again later.");
+      if (!r.ok) throw new Error(`Nexus returned an error (${r.status}).`);
+      return r.json();
+    };
+    const d = await get(`games/${encodeURIComponent(m[1])}/mods/${m[2]}.json`);
+    let category = "";
+    try {
+      if (!nexusCats.has(m[1])) nexusCats.set(m[1], get(`games/${encodeURIComponent(m[1])}.json`).then((g) => new Map(arr(g.categories).map((c) => [c.category_id, c.name]))));
+      category = (await nexusCats.get(m[1])).get(d.category_id) || "";
+    } catch (e) { nexusCats.delete(m[1]); }
+    return { source: "Nexus", title: plainText(d.name), author: plainText(d.author || d.uploaded_by), summary: plainText(d.summary).slice(0, 600),
+      version: String(d.version || "").slice(0, 40), category: plainText(category), reqs: [] };
+  }
+  async function fetchGitHub(url) {
+    const m = new URL(url).pathname.match(/^\/([^/]+)\/([^/]+)/);
+    if (!m) return null;
+    const base = `https://api.github.com/repos/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2].replace(/\.git$/, ""))}`;
+    let r;
+    try { r = await fetch(base, { headers: { Accept: "application/vnd.github+json" } }); }
+    catch (e) { throw new Error("Couldn't reach GitHub. Check your connection."); }
+    if (r.status === 404) throw new Error("GitHub couldn't find that repo. It may be private.");
+    if (r.status === 403 || r.status === 429) throw new Error("GitHub says too many lookups for now. Try again in an hour.");
+    if (!r.ok) throw new Error(`GitHub returned an error (${r.status}).`);
+    const d = await r.json();
+    let version = "";
+    try { const rr = await fetch(base + "/releases/latest", { headers: { Accept: "application/vnd.github+json" } }); if (rr.ok) version = String((await rr.json()).tag_name || ""); } catch (e) {}
+    return { source: "GitHub", title: d.name || "", author: (d.owner && d.owner.login) || "", summary: String(d.description || "").slice(0, 600), version: version.slice(0, 40), category: "", reqs: [] };
+  }
+  function lookupFor(url) {
+    const host = siteOf(url);
+    if (/nexusmods\.com$/.test(host) && /\/mods\/\d+/.test(url)) return fetchNexus;
+    if (/^github\.com$/.test(host)) return fetchGitHub;
+    return null;
+  }
+
+  // Split requirements found on a mod page into ones already in this Library and ones that aren't.
+  function matchReqs(scope, reqs) {
+    const byKey = new Map(state.mods.filter((m) => m.scope === scope).map((m) => [modKey(m.url), m]));
+    const found = [], missing = [], seen = new Set();
+    for (const r of arr(reqs)) {
+      const url = normUrl(r.url), k = url && modKey(url);
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      const hit = byKey.get(k);
+      if (hit) found.push({ id: hit.id, name: linkLabel(hit) });
+      else missing.push({ name: r.name || guessTitle(url), url });
+    }
+    return { found, missing };
+  }
+  // Lists requirements that aren't saved yet, with an option to add them to the Library too.
+  function missingBox() {
+    const el = h("div", { class: "missing", hidden: true });
+    let list = [], box = null;
+    return {
+      el,
+      set(scope, missing) {
+        list = missing;
+        if (!missing.length) { el.hidden = true; el.replaceChildren(); return; }
+        const links = missing.map((r, i) => [i ? ", " : "", h("a", { href: r.url, target: "_blank", rel: "noopener noreferrer", text: r.name })]).flat();
+        const g = tagGid(scope) ? getGame(scope) : null;
+        if (g) {
+          box = h("input", { type: "checkbox", id: "missAdd" }); box.checked = true;
+          el.replaceChildren(h("label", null, box, h("span", null, `Also add ${missing.length === 1 ? "its requirement" : `its ${missing.length} requirements`} to the ${g.name} Library: `, ...links)));
+        } else {
+          box = null;
+          el.replaceChildren(h("span", null, h("span", { class: "req-label", text: "Requires (not saved) " }), ...links));
+        }
+        el.hidden = false;
+      },
+      // Adds the missing ones (if ticked) and returns requirement refs for them.
+      take(scope) {
+        if (!box || !box.checked || !list.length) return [];
+        return list.map((r) => { const res = addMod(scope, { url: r.url, title: r.name || guessTitle(r.url) }); return { id: res.m.id, name: linkLabel(res.m) }; });
+      },
+      clear() { list = []; box = null; el.hidden = true; el.replaceChildren(); },
+    };
+  }
+
+  // Watches a link box and fills the other fields when the site can be looked up.
+  // Only fields that are empty (or still hold the last automatic value) are changed.
+  function attachAutofill(f) {
+    const status = h("div", { class: "fill-status", hidden: true });
+    let lastUrl = "", timer = null, seq = 0;
+    const auto = new Map();
+    const fields = { title: f.titleIn, author: f.authorIn, version: f.verIn, summary: f.noteIn };
+    function put(name, value) {
+      const el = fields[name];
+      if (!el || !value) return;
+      if (el.value.trim() && el.value !== auto.get(name)) return;
+      el.value = value; auto.set(name, value);
+    }
+    function show(s, text) { status.dataset.s = s; status.textContent = text; status.hidden = !text; }
+    async function run() {
+      const url = normUrl(f.urlIn.value);
+      if (!url || url === lastUrl) return;
+      lastUrl = url;
+      const look = lookupFor(url);
+      if (!look) { show("", ""); return; }
+      const my = ++seq;
+      show("busy", `Looking it up on ${/github/.test(siteOf(url)) ? "GitHub" : "Nexus"}…`);
+      try {
+        const info = await look(url);
+        if (my !== seq || !info) return;
+        put("title", info.title); put("author", info.author); put("version", info.version); put("summary", info.summary);
+        if (info.category && f.editor) f.editor.addName(info.category);
+        show("ok", `Filled in from ${info.source}. Check it over before saving.`);
+      } catch (e) {
+        if (my === seq) show("err", e.message);
+      }
+    }
+    f.urlIn.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 450); });
+    f.urlIn.addEventListener("change", run);
+    return { status, reset() { lastUrl = ""; auto.clear(); seq++; show("", ""); }, run };
   }
 
   /* ===== authors ===== */
@@ -924,7 +1095,7 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     }));
     const gameIds = new Set(out.games.map((g) => g.id));
     const normMod = (l, scope) => ({ id: String(l.id || newId()), scope, url: normUrl(l.url), title: String(l.title || "").slice(0, 200), author: String(l.author || "").slice(0, 80),
-      tags: arr(l.tags).map(String), requires: normReq(l.requires), note: String(l.note || "").slice(0, 600), addedAt: Number(l.addedAt) || 0 });
+      tags: arr(l.tags).map(String), requires: normReq(l.requires), note: String(l.note || "").slice(0, 600), version: String(l.version || "").slice(0, 40), addedAt: Number(l.addedAt) || 0 });
     out.mods = arr(data && data.mods).filter((m) => m && m.id && typeof m.scope === "string" && normUrl(m.url)).map((m) => normMod(m, String(m.scope)));
     const dup = new Map();
     for (const c of arr(data && data.collections)) {
@@ -1103,13 +1274,14 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     let m = state.mods.find((x) => x.scope === scope && x.url === f.url);
     const reused = !!m;
     if (!m) {
-      m = { id: newId(), scope, url: f.url, title: f.title, author: f.author || "", tags: arr(f.tags).slice(), requires: arr(f.requires).slice(), note: f.note || "", addedAt: Date.now() };
+      m = { id: newId(), scope, url: f.url, title: f.title, author: f.author || "", tags: arr(f.tags).slice(), requires: arr(f.requires).slice(), note: f.note || "", version: f.version || "", addedAt: Date.now() };
       state.mods.push(m);
     } else {
       for (const t of arr(f.tags)) if (!m.tags.includes(t)) m.tags.push(t);
       for (const r of arr(f.requires)) if (!m.requires.some((x) => x.id === r.id)) m.requires.push(r);
       if (!m.author && f.author) m.author = f.author;
       if (!m.note && f.note) m.note = f.note;
+      if (f.version) m.version = f.version;
     }
     let alreadyHere = false;
     const c = colId ? getCol(colId) : null;
@@ -1355,18 +1527,21 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     const titleIn = h("input", { class: "field", id: "libTitle", placeholder: "Title (optional)", maxlength: "200", "aria-label": "Title" });
     const authorIn = h("input", { class: "field", id: "libAuthor", placeholder: "Author (optional)", maxlength: "80", "aria-label": "Author" });
     const editor = tagEditor(g.id, [], "libTags");
+    const verIn = h("input", { class: "field", id: "libVersion", placeholder: "Version", maxlength: "40", "aria-label": "Version" });
     const reqEd = requiresEditor(g.id, null, [], "libReqs");
     const noteIn = h("input", { class: "field", id: "libNote", placeholder: "Note (optional)", maxlength: "600", "aria-label": "Note" });
     const err = h("div", { class: "err", hidden: true });
+    const fill = attachAutofill({ urlIn, titleIn, authorIn, verIn, noteIn, editor });
     urlIn.addEventListener("input", () => { const u = normUrl(urlIn.value); titleIn.placeholder = u ? guessTitle(u) : "Title (optional)"; err.hidden = true; });
     const form = h("form", { class: "add", style: "padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)" },
       h("div", { class: "add-row" }, urlIn, titleIn, h("button", { class: "btn primary", type: "submit" }, "Add to Library")),
-      h("div", { class: "add-row2" }, authorIn, editor.el), reqEd.el, noteIn, err);
+      fill.status,
+      h("div", { class: "add-row3" }, authorIn, verIn, editor.el), reqEd.el, noteIn, err);
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
       const url = normUrl(urlIn.value);
       if (!url) { err.textContent = "Enter a web address, like https://www.nexusmods.com/…"; err.hidden = false; urlIn.focus(); return; }
-      const res = addMod(g.id, { url, title: titleIn.value.trim() || guessTitle(url), author: authorIn.value.trim(), tags: editor.commit(), requires: reqEd.get(), note: noteIn.value.trim() });
+      const res = addMod(g.id, { url, title: titleIn.value.trim() || guessTitle(url), author: authorIn.value.trim(), version: verIn.value.trim(), tags: editor.commit(), requires: reqEd.get(), note: noteIn.value.trim() });
       markDirty(`Add ${linkLabel(res.m)} to ${g.name} Library`);
       render();
       toast(res.reused ? "That mod was already in the Library" : "Added to the Library");
@@ -1477,7 +1652,9 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     const urlIn = h("input", { class: "field mono", id: "qUrl", "aria-label": "Link URL" }); urlIn.value = q.url;
     const titleIn = h("input", { class: "field", id: "qTitle", maxlength: "200", "aria-label": "Title" }); titleIn.value = cleanTitle(q.title) || guessTitle(normUrl(q.url) || q.url);
     const authorIn = h("input", { class: "field", id: "qAuthor", maxlength: "80", placeholder: "Author (optional)", "aria-label": "Author" }); authorIn.value = (q.author || "").slice(0, 80);
-    const noteIn = h("input", { class: "field", id: "qNote", maxlength: "600", placeholder: "Note (optional)", "aria-label": "Note" });
+    const noteIn = h("input", { class: "field", id: "qNote", maxlength: "600", placeholder: "Note (optional)", "aria-label": "Note" }); noteIn.value = (q.summary || "").slice(0, 600);
+    const verIn = h("input", { class: "field", id: "qVersion", maxlength: "40", placeholder: "Version", "aria-label": "Version" }); verIn.value = (q.version || "").slice(0, 40);
+    const missing = missingBox();
     const sel = quickSel = h("select", { class: "field", id: "qCol", "aria-label": "Where to add it" });
     fillQuickSelect(sel);
     const last = store.get("ll.lastQuick");
@@ -1490,12 +1667,17 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     function swapEditor() {
       const scope = quickScope(sel.value);
       if (editor && scope === edScope) return;
+      const first = !editor;
       const names = editor ? editor.names() : [];
       editor = tagEditor(tagGid(scope), [], "qTags"); edScope = scope;
       names.forEach((n) => editor.addName(n));
+      if (first && q.category) editor.addName(q.category);
       tagSlot.replaceChildren(editor.el);
-      reqEd = requiresEditor(scope, null, [], "qReqs");
+      // Requirements found on the page: link the ones already in this Library, offer to add the rest.
+      const mr = scope ? matchReqs(scope, q.reqs) : { found: [], missing: [] };
+      reqEd = requiresEditor(scope, null, mr.found, "qReqs");
       reqSlot.replaceChildren(reqEd.el);
+      if (scope) missing.set(scope, mr.missing); else missing.clear();
     }
     swapEditor();
     sel.addEventListener("change", swapEditor);
@@ -1503,8 +1685,8 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     const card = h("form", { class: "card add quick" },
       h("div", { class: "add-label", text: "Add this page" }),
       h("div", { class: "row2" }, titleIn, sel),
-      h("div", { class: "add-row2" }, authorIn, tagSlot),
-      reqSlot, urlIn, noteIn, err,
+      h("div", { class: "add-row3" }, authorIn, verIn, tagSlot),
+      reqSlot, missing.el, urlIn, noteIn, err,
       h("div", { class: "dlg-foot", style: "justify-content:flex-start" },
         h("button", { class: "btn primary", type: "submit" }, "Add"),
         h("button", { class: "btn ghost", type: "button", onclick: () => { state.quick = null; panelBuiltFor = null; render(); } }, "Dismiss")));
@@ -1521,7 +1703,9 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
       const scope = quickScope(sel.value);
       if (!scope) return;
       const colId = sel.value.startsWith("lib:") ? null : sel.value;
-      const res = addMod(scope, { url, title: titleIn.value.trim() || guessTitle(url), author: authorIn.value.trim(), tags: editor.commit(), requires: reqEd.get(), note: noteIn.value.trim() }, colId);
+      const tags = editor.commit();
+      const requires = [...reqEd.get(), ...missing.take(scope)];
+      const res = addMod(scope, { url, title: titleIn.value.trim() || guessTitle(url), author: authorIn.value.trim(), version: verIn.value.trim(), tags, requires, note: noteIn.value.trim() }, colId);
       store.set("ll.lastQuick", sel.value);
       state.quick = null;
       panelBuiltFor = null;
@@ -1552,16 +1736,19 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     const urlIn = h("input", { class: "field mono", id: "addUrl", placeholder: "Paste a link (https://…)", autocomplete: "off", inputmode: "url", "aria-label": "Link URL" });
     const titleIn = h("input", { class: "field", id: "addTitle", placeholder: "Title (optional)", maxlength: "200", "aria-label": "Title" });
     const authorIn = h("input", { class: "field", id: "addAuthor", placeholder: "Author (optional)", maxlength: "80", "aria-label": "Author" });
+    const verIn = h("input", { class: "field", id: "addVersion", placeholder: "Version", maxlength: "40", "aria-label": "Version" });
     const editor = tagEditor(gid, [], "addTags");
     const reqEd = requiresEditor(scope, null, [], "addReqs");
     const noteIn = h("input", { class: "field", id: "addNote", placeholder: "Note (optional, shown everywhere this mod appears)", maxlength: "600", "aria-label": "Note" });
     const err = h("div", { class: "err", hidden: true });
+    const fill = attachAutofill({ urlIn, titleIn, authorIn, verIn, noteIn, editor });
     const form = h("form", { class: "card add", id: "addForm" },
       h("div", { class: "add-head" },
         h("div", { class: "add-label", text: "Add a mod" }),
         g ? h("button", { class: "btn sm", type: "button", onclick: () => openLibPicker(col.id) }, `Add from ${g.name} Library`) : null),
       h("div", { class: "add-row" }, urlIn, titleIn, h("button", { class: "btn primary", type: "submit" }, "Add")),
-      h("div", { class: "add-row2" }, authorIn, editor.el),
+      fill.status,
+      h("div", { class: "add-row3" }, authorIn, verIn, editor.el),
       reqEd.el, noteIn, err,
       h("div", { class: "hint", text: g ? `New mods also go into the ${g.name} Library. Tip: paste a link anywhere on this page outside a text box and it lands here.` : "Tip: paste a link anywhere on this page outside a text box and it lands here." }));
     urlIn.addEventListener("input", () => { const u = normUrl(urlIn.value); titleIn.placeholder = u ? guessTitle(u) : "Title (optional)"; err.hidden = true; });
@@ -1571,10 +1758,10 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
       if (!url) { err.textContent = "Enter a web address, like https://www.nexusmods.com/…"; err.hidden = false; urlIn.focus(); return; }
       const c = getCol(state.view.id);
       if (!c) return;
-      const res = addMod(scopeOfCol(c), { url, title: titleIn.value.trim() || guessTitle(url), author: authorIn.value.trim(), tags: editor.commit(), requires: reqEd.get(), note: noteIn.value.trim() }, c.id);
+      const res = addMod(scopeOfCol(c), { url, title: titleIn.value.trim() || guessTitle(url), author: authorIn.value.trim(), version: verIn.value.trim(), tags: editor.commit(), requires: reqEd.get(), note: noteIn.value.trim() }, c.id);
       if (!res.alreadyHere) markDirty(`Add ${linkLabel(res.m)} to ${c.name}`);
-      urlIn.value = ""; titleIn.value = ""; noteIn.value = ""; authorIn.value = ""; titleIn.placeholder = "Title (optional)";
-      editor.reset(); reqEd.reset();
+      urlIn.value = ""; titleIn.value = ""; noteIn.value = ""; authorIn.value = ""; verIn.value = ""; titleIn.placeholder = "Title (optional)";
+      editor.reset(); reqEd.reset(); fill.reset();
       render();
       toast(res.alreadyHere ? "That mod is already in this collection" : res.reused ? "It was already in the Library, so it's linked here" : "Mod added");
       urlIn.focus();
@@ -1689,6 +1876,7 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
         h("div", { class: "line1" },
           h("span", { class: "chip " + chipClass(host), text: host || "link" }),
           h("a", { class: "ttl", href: m.url, target: "_blank", rel: "noopener noreferrer", text: linkLabel(m) }),
+          m.version ? h("span", { class: "chip ver", title: "Version", text: verLabel(m.version) }) : null,
           isMine(m) ? h("span", { class: "mine", text: "Mine" }) : null),
         author || tags.length ? h("div", { class: "line1" },
           author ? h("span", { class: "by" }, "by ", state.view.type === "mine" ? h("b", { text: author }) : h("button", { type: "button", title: "Show mods by " + author, onclick: () => onAuthorClick(author) }, author)) : null,
@@ -1726,6 +1914,7 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     const urlIn = h("input", { class: "field mono", id: "editUrl", "aria-label": "Link URL" }); urlIn.value = m.url;
     const ttlIn = h("input", { class: "field", id: "editTitle", maxlength: "200", "aria-label": "Title", placeholder: "Title" }); ttlIn.value = m.title || "";
     const authorIn = h("input", { class: "field", id: "editAuthor", maxlength: "80", "aria-label": "Author", placeholder: "Author" }); authorIn.value = m.author || "";
+    const verIn = h("input", { class: "field", id: "editVersion", maxlength: "40", "aria-label": "Version", placeholder: "Version" }); verIn.value = m.version || "";
     const editor = tagEditor(gid, m.tags, "editTags");
     const reqEd = requiresEditor(m.scope, m.id, m.requires, "editReqs");
     const noteIn = h("textarea", { class: "field", id: "editNote", rows: "2", maxlength: "600", "aria-label": "Note shown everywhere", placeholder: "Note (shown everywhere this mod appears)" }); noteIn.value = m.note || "";
@@ -1734,7 +1923,7 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     const err = h("div", { class: "err", hidden: true });
     const form = h("form", { class: "link-edit" },
       inCount > 1 && gid ? h("div", { class: "hint", text: `This mod is in ${plural(inCount, "collection")}. Changes here show up in all of them, except the note for this collection.` }) : null,
-      urlIn, ttlIn, h("div", { class: "add-row2" }, authorIn, editor.el), reqEd.el, noteIn, localIn, err,
+      urlIn, ttlIn, h("div", { class: "add-row3" }, authorIn, verIn, editor.el), reqEd.el, noteIn, localIn, err,
       h("div", { class: "row" },
         h("button", { class: "btn", type: "button", onclick: () => { state.editingModId = null; render(); } }, "Cancel"),
         h("button", { class: "btn primary", type: "submit" }, "Save")));
@@ -1742,7 +1931,7 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
       ev.preventDefault();
       const url = normUrl(urlIn.value);
       if (!url) { err.textContent = "Enter a valid web address."; err.hidden = false; return; }
-      m.url = url; m.title = ttlIn.value.trim() || guessTitle(url); m.author = authorIn.value.trim();
+      m.url = url; m.title = ttlIn.value.trim() || guessTitle(url); m.author = authorIn.value.trim(); m.version = verIn.value.trim();
       m.tags = editor.commit(); m.requires = reqEd.get(); m.note = noteIn.value.trim();
       if (item && localIn) item.note = localIn.value.trim();
       state.editingModId = null;
@@ -2090,27 +2279,73 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
   const setDlg = $("setDialog");
   // The bookmarklet runs on the page you're visiting. Keep it free of comments and line-dependent syntax.
   function bookmarkletCode(BASE) {
-    var a = "";
+    var d = { t: document.title, a: "", s: "", v: "", c: "", r: [] };
+    function tx(el) { return el ? String(el.innerText || el.textContent || "").replace(/\s+/g, " ").trim() : ""; }
+    function meta(n) { var m = document.querySelector("meta[property='" + n + "'],meta[name='" + n + "']"); return m && m.content ? m.content.trim() : ""; }
+    var stops = [];
+    function after(a, b) { return !!(a.compareDocumentPosition(b) & 4); }
+    function addReq(x, nexusOnly, hd) {
+      var href = x.href || "", name = tx(x);
+      for (var s = 0; s < stops.length; s++) if (after(hd, stops[s]) && after(stops[s], x)) return;
+      if (!/^https?:/.test(href) || !name || href.split("#")[0] === location.href.split("#")[0]) return;
+      var nx = /nexusmods\.com/.test(href);
+      if (nx && !/\/mods\/\d+/.test(href)) return;
+      if (nexusOnly && !nx) return;
+      for (var i = 0; i < d.r.length; i++) if (d.r[i].url === href) return;
+      if (d.r.length < 15) d.r.push({ name: name.slice(0, 80), url: href });
+    }
     try {
-      if (/(^|\.)nexusmods\.com$/.test(location.hostname)) {
-        var t = document.body.innerText;
-        var m = t.match(/(?:Created by|Uploaded by)\s*:?[ \t]*\n\s*([^\n]{1,60})/i) || t.match(/(?:Created by|Uploaded by)\s*:?[ \t]*([^\n]{1,60})/i);
-        if (m) a = m[1].trim();
+      var host = location.hostname, body = document.body.innerText;
+      d.s = meta("og:description") || meta("description");
+      if (/(^|\.)nexusmods\.com$/.test(host)) {
+        var m = body.match(/(?:Created by|Uploaded by)\s*:?[ \t]*\n\s*([^\n]{1,60})/i) || body.match(/(?:Created by|Uploaded by)\s*:?[ \t]*([^\n]{1,60})/i);
+        if (m) d.a = m[1].trim();
+        var vm = body.match(/\bVersion\s*:?[ \t]*\n\s*([^\n]{1,30})/i);
+        if (vm) d.v = vm[1].trim();
+        var cat = document.querySelectorAll("#breadcrumb a[href*='/categories/'], [class*='readcrumb'] a[href*='/categories/'], nav[aria-label*='readcrumb'] a[href*='/categories/']");
+        if (cat.length) d.c = tx(cat[cat.length - 1]);
+        var hs = document.querySelectorAll("h1,h2,h3,h4,h5,dt,summary");
+        for (var z = 0; z < hs.length; z++) if (/requiring|permission|translation/i.test(tx(hs[z]))) stops.push(hs[z]);
+        for (var i = 0; i < hs.length; i++) {
+          var hd = hs[i], ht = tx(hd);
+          if (!/requirements/i.test(ht) || /requiring|permission/i.test(ht) || ht.length > 40) continue;
+          var n = hd.nextElementSibling, k = 0;
+          while (n && k < 4 && !/^H[1-5]$/.test(n.tagName)) { var as = n.querySelectorAll("a[href]"); for (var j = 0; j < as.length; j++) addReq(as[j], false, hd); n = n.nextElementSibling; k++; }
+          var box = hd.parentElement;
+          if (box && box.querySelectorAll("a").length < 60) { var bs = box.querySelectorAll("a[href]"); for (var q = 0; q < bs.length; q++) if (after(hd, bs[q])) addReq(bs[q], true, hd); }
+        }
+      } else if (/steamcommunity\.com$/.test(host)) {
+        var tt = document.querySelector(".workshopItemTitle"); if (tt) d.t = tx(tt);
+        var cr = document.querySelector(".creatorsBlock .friendBlockContent, .friendBlockContent"); if (cr) d.a = String(cr.innerText || "").split("\n")[0].trim();
+        var tg = document.querySelector(".workshopTags a"); if (tg) d.c = tx(tg);
+        var rq = document.querySelectorAll("#RequiredItems a[href]"); for (var r = 0; r < rq.length; r++) addReq(rq[r], false, document.body);
       }
-      if (!a) { var mm = document.querySelector("meta[name=author]"); if (mm && mm.content) a = mm.content.trim().slice(0, 60); }
+      if (!d.a) d.a = meta("author").slice(0, 60);
+      if (!d.t) d.t = meta("og:title");
     } catch (e) {}
-    window.open(BASE + "?add=" + encodeURIComponent(location.href) + "&title=" + encodeURIComponent(document.title) + "&author=" + encodeURIComponent(a), "_blank");
+    var e = encodeURIComponent;
+    window.open(BASE + "?add=" + e(location.href) + "&title=" + e(d.t) + "&author=" + e(d.a) + "&sum=" + e(d.s.slice(0, 300)) + "&ver=" + e(d.v) + "&cat=" + e(d.c) + "&reqs=" + e(JSON.stringify(d.r)), "_blank");
   }
   function openSettings() {
     const repoUrl = `https://github.com/${cfg.owner}/${cfg.repo}`;
     $("sRepo").href = repoUrl; $("sRepo").textContent = `${cfg.owner}/${cfg.repo}`;
     $("sFile").textContent = `${cfg.path} on ${cfg.branch}`;
     $("sAuthor").value = state.settings.myAuthor || "";
+    $("sNexus").value = "";
+    $("sNexusState").textContent = nexusKey() ? "A key is saved in this browser. Paste a new one to replace it, or save an empty box to remove it." : "No key saved in this browser.";
     const base = location.origin + location.pathname;
     $("bookmarklet").href = "javascript:(" + bookmarkletCode.toString().replace(/\s*\n\s*/g, " ") + ")(" + JSON.stringify(base) + ")";
     setDlg.showModal();
   }
   $("settingsBtn").addEventListener("click", openSettings);
+  $("nexusForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const v = $("sNexus").value.trim();
+    if (v) store.set("ll.nexusKey", v); else store.del("ll.nexusKey");
+    $("sNexus").value = "";
+    $("sNexusState").textContent = v ? "Key saved in this browser." : "Key removed from this browser.";
+    toast(v ? "Nexus key saved. Pasted Nexus links will fill themselves in." : "Nexus key removed");
+  });
   $("authorForm").addEventListener("submit", (ev) => {
     ev.preventDefault();
     const v = $("sAuthor").value.split(",").map((s) => s.trim()).filter(Boolean).join(", ").slice(0, 120);
