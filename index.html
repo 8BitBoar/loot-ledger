@@ -231,6 +231,11 @@ a.req.soft { color: var(--muted); }
 .lp-item.here:hover { background: transparent; }
 .lp-t { font-weight: 700; overflow-wrap: anywhere; }
 .lp-s { font-size: .78rem; color: var(--muted); overflow-wrap: anywhere; }
+.x-opts { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.x-opts legend { font-weight: 700; font-size: .88rem; padding: 0; margin-bottom: 4px; width: 100%; }
+.x-opts label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; font-size: .92rem; }
+.x-opts input { accent-color: var(--accent); }
+#xPreview { font-size: .78rem; resize: vertical; white-space: pre; }
 .lp-empty { padding: 14px; color: var(--muted); font-size: .9rem; }
 .filters .sep { flex: 1 1 auto; }
 
@@ -413,6 +418,31 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
   </div>
 </dialog>
 
+<dialog id="exportDialog">
+  <div class="dlg">
+    <h3 id="xTitle">Export</h3>
+    <fieldset class="x-opts">
+      <legend>Format</legend>
+      <label><input type="radio" name="xFmt" id="xFmtMd" checked> Markdown, for posting</label>
+      <label><input type="radio" name="xFmt" id="xFmtJson"> JSON, for Loot Ledger</label>
+    </fieldset>
+    <fieldset class="x-opts">
+      <legend>Include</legend>
+      <label><input type="checkbox" id="xNotes"> Mod notes</label>
+      <label id="xLocalRow"><input type="checkbox" id="xLocal"> Notes for this collection</label>
+      <label id="xPicRow"><input type="checkbox" id="xPic" checked> Game picture (JSON only)</label>
+    </fieldset>
+    <div class="hint" id="xHint"></div>
+    <textarea class="field mono" id="xPreview" rows="10" readonly aria-label="Preview"></textarea>
+    <div class="dlg-foot" style="align-items:center">
+      <span class="hint" id="xSize" style="margin-right:auto"></span>
+      <button class="btn" type="button" id="xClose">Close</button>
+      <button class="btn" type="button" id="xCopy">Copy</button>
+      <button class="btn primary" type="button" id="xDownload">Download</button>
+    </div>
+  </div>
+</dialog>
+
 <dialog id="libDialog">
   <div class="dlg">
     <h3 id="lpTitle">Add from Library</h3>
@@ -455,7 +485,7 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
       <div class="hint">Every save is already a commit in your private repo. These are for an extra copy or moving data. Game pictures stay in the repo's images folder and aren't part of the backup file.</div>
       <div class="dlg-foot" style="justify-content:flex-start">
         <button class="btn" type="button" id="exportBtn">Download backup</button>
-        <button class="btn" type="button" id="importBtn">Import backup</button>
+        <button class="btn" type="button" id="importBtn">Import a file</button>
         <button class="btn" type="button" id="reloadBtn">Reload from GitHub</button>
       </div>
     </div>
@@ -1255,7 +1285,7 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
   }
   window.addEventListener("beforeunload", (ev) => { if (dirty || saving) { ev.preventDefault(); ev.returnValue = ""; } });
 
-  const anyDialogOpen = () => ["colDialog", "gameDialog", "tagDialog", "setDialog", "libDialog"].some((id) => $(id).open);
+  const anyDialogOpen = () => ["colDialog", "gameDialog", "tagDialog", "setDialog", "libDialog", "exportDialog"].some((id) => $(id).open);
   async function refreshIfIdle() {
     if (!state.connected || dirty || saving || state.editingModId || anyDialogOpen() || Date.now() - lastFetch < 15000) return;
     try {
@@ -1514,6 +1544,7 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     panel.replaceChildren(...[
       quickNode(),
       h("div", { class: "view-head" }, h("h2", { text: "My games" }),
+        h("button", { class: "btn sm", type: "button", style: "margin-left:auto", onclick: () => $("importFile").click() }, "Import shared file"),
         h("span", { class: "hint", text: `${plural(state.games.length, "game")} · ${plural(state.mods.length, "mod")} · ${plural(state.collections.length, "collection")}` })),
       h("div", { class: "game-grid" }, ...sortedGames().map(gameCard), addCard("Add a game", () => openGameDialog(null))),
       loose.length ? h("h3", { class: "section-label", text: "Collections without a game" }) : null,
@@ -1587,6 +1618,7 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
             h("div", { class: "meta", text: `${plural(libMods.length, "mod")} in Library · ${plural(cols.length, "collection")} · ${plural(tagList(g.id).length, "tag")}` })),
           h("div", { class: "acts" },
             h("button", { class: "btn", type: "button", onclick: () => openTagManager(g.id) }, "Tags"),
+            h("button", { class: "btn", type: "button", onclick: () => openExport("game", g.id) }, "Export"),
             h("button", { class: "btn", type: "button", onclick: () => openGameDialog(g.id) }, "Edit"), del))),
       h("div", { class: "col-grid" }, ...cols.map(colCard), addCard("New collection for this game", () => openDialog(null, { gameId: g.id }))),
       h("section", { class: "card", style: "display:grid;gap:10px" },
@@ -1800,7 +1832,7 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
           h("h2", { text: col.name || "Untitled" }),
           h("p", { class: "desc" + (col.description ? "" : " none"), text: col.description || "No description." }),
           h("div", { class: "meta", text: `${plural(n, "mod")} · created ${fmtDate(col.createdAt)}` })),
-        h("div", { class: "acts" }, h("button", { class: "btn", type: "button", onclick: () => openDialog(col.id) }, "Edit"), del)));
+        h("div", { class: "acts" }, h("button", { class: "btn", type: "button", onclick: () => openExport("col", col.id) }, "Export"), h("button", { class: "btn", type: "button", onclick: () => openDialog(col.id) }, "Edit"), del)));
   }
 
   function renderEntries(col, syncSearch) {
@@ -2434,6 +2466,11 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     r.onload = () => {
       let parsed;
       try { parsed = JSON.parse(String(r.result)); } catch (e) { toast("That file isn't a Loot Ledger backup."); return; }
+      if (parsed && parsed.kind === "share") {
+        setDlg.close();
+        importShare(parsed).catch((e) => toast(e.message || "Couldn't import that file."));
+        return;
+      }
       if (!parsed || !Array.isArray(parsed.collections)) { toast("That file isn't a Loot Ledger backup."); return; }
       const res = importData(parsed);
       if (!res.n && !res.gAdded && !res.mods) { toast("Nothing new to import in that file."); return; }
@@ -2444,6 +2481,192 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     };
     r.readAsText(f);
   });
+
+  /* ===== share: export a collection or a game Library as Markdown or JSON ===== */
+  const xdlg = $("exportDialog");
+  let xTarget = null, xOut = { text: "", name: "", type: "" };
+  const mdEsc = (s) => String(s || "").replace(/([\\`*_\[\]<>|])/g, "\\$1");
+  const fileSafe = (s) => String(s || "export").replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").slice(0, 60) || "export";
+  function blobToDataUrl(b) { return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(b); }); }
+
+  // The mods to share, in order, each with the collection note when there is one.
+  function shareEntries(t) {
+    if (t.kind === "col") { const c = getCol(t.id); return c ? entriesOf(c).map((x) => ({ m: x.m, local: x.it.note || "" })) : []; }
+    return modsIn(t.id).slice().sort(byLabel).map((m) => ({ m, local: "" }));
+  }
+  function shareInfo(t) {
+    if (t.kind === "col") { const c = getCol(t.id); const g = c && gameOf(c); return { name: c.name, desc: c.description, g, scope: scopeOfCol(c), col: c }; }
+    const g = getGame(t.id); return { name: `${g.name} Library`, desc: "", g, scope: g.id, col: null };
+  }
+  function buildMarkdown(t, o) {
+    const info = shareInfo(t), entries = shareEntries(t), gid = tagGid(info.scope);
+    const idx = scopeIndex(info.scope);
+    const L = [`# ${mdEsc(info.name)}`, ""];
+    if (info.col && info.g) L.push(`*Game: ${mdEsc(info.g.name)}*`, "");
+    if (info.desc) L.push(info.desc, "");
+    L.push(`## Mods (${entries.length})`, "");
+    for (const { m, local } of entries) {
+      const tags = m.tags.map((id) => (tagById(gid, id) || {}).name).filter(Boolean);
+      let line = `- **[${mdEsc(linkLabel(m))}](${m.url})**`;
+      if (m.version) line += ` ${mdEsc(verLabel(m.version))}`;
+      if (m.author) line += ` by ${mdEsc(m.author)}`;
+      if (tags.length) line += " · " + tags.map((x) => "`" + x.replace(/`/g, "'") + "`").join(" ");
+      L.push(line);
+      const reqs = m.requires.map((r) => { const hit = idx.byId.get(r.id); return hit ? `[${mdEsc(linkLabel(hit))}](${hit.url})` : mdEsc(r.name); });
+      if (reqs.length) L.push(`  - Requires: ${reqs.join(", ")}`);
+      if (o.notes && m.note) L.push(`  - ${m.note.replace(/\s*\n\s*/g, " ")}`);
+      if (o.local && local) L.push(`  - *${mdEsc(info.name)}:* ${local.replace(/\s*\n\s*/g, " ")}`);
+    }
+    L.push("", "*Exported from Loot Ledger*", "");
+    return L.join("\n");
+  }
+  async function buildJson(t, o) {
+    const info = shareInfo(t), entries = shareEntries(t), gid = tagGid(info.scope);
+    const idx = scopeIndex(info.scope);
+    const inFile = new Set(entries.map((x) => x.m.id));
+    const usedTags = new Set();
+    const mods = entries.map(({ m }) => {
+      m.tags.forEach((id) => usedTags.add(id));
+      return { id: m.id, url: m.url, title: m.title, author: m.author, version: m.version || "",
+        tags: m.tags.map((id) => (tagById(gid, id) || {}).name).filter(Boolean),
+        requires: m.requires.map((r) => { const hit = idx.byId.get(r.id); return inFile.has(r.id) ? { id: r.id, name: r.name } : { name: hit ? linkLabel(hit) : r.name, url: hit ? hit.url : "" }; }),
+        note: o.notes ? m.note : "" };
+    });
+    const out = { app: "loot-ledger", kind: "share", version: 1, exportedAt: new Date().toISOString(), game: null, mods, collection: null };
+    if (info.g) {
+      out.game = { name: info.g.name, tags: tagList(gid).filter((x) => usedTags.has(x.id)).map((x) => ({ name: x.name, color: x.color })) };
+      if (o.picture && info.g.image) {
+        try { const u = await imageURL(info.g.image.path); if (u) out.game.image = await blobToDataUrl(await (await fetch(u)).blob()); } catch (e) {}
+      }
+    } else out.looseTags = tagList(null).filter((x) => usedTags.has(x.id)).map((x) => ({ name: x.name, color: x.color }));
+    if (info.col) out.collection = { name: info.col.name, description: info.col.description, iconSvg: info.col.iconSvg, color: info.col.color,
+      items: entries.map(({ m, local }) => ({ modId: m.id, note: o.local ? local : "" })) };
+    return JSON.stringify(out, null, 2) + "\n";
+  }
+
+  function openExport(kind, id) {
+    xTarget = { kind, id };
+    const info = shareInfo(xTarget);
+    $("xTitle").textContent = `Export ${info.name}`;
+    $("xLocalRow").hidden = kind !== "col";
+    $("xPicRow").hidden = !(info.g && info.g.image);
+    $("xFmtMd").checked = true;
+    $("xNotes").checked = false; $("xLocal").checked = false; $("xPic").checked = true;
+    xdlg.showModal();
+    refreshExport();
+  }
+  let xSeq = 0;
+  async function refreshExport() {
+    const my = ++xSeq;
+    const md = $("xFmtMd").checked;
+    const o = { notes: $("xNotes").checked, local: $("xLocal").checked, picture: $("xPic").checked };
+    $("xPicRow").style.opacity = md ? ".5" : "";
+    $("xPic").disabled = md;
+    $("xCopy").hidden = !md;
+    $("xHint").textContent = md
+      ? "Markdown: paste it into a Nexus or Reddit post, a Discord message or a README."
+      : "JSON: anyone with Loot Ledger can bring it in with Import in Settings. It goes into the matching game, and mods they already have are reused.";
+    const info = shareInfo(xTarget);
+    $("xPreview").value = md ? "" : "Preparing…";
+    const text = md ? buildMarkdown(xTarget, o) : await buildJson(xTarget, o);
+    if (my !== xSeq) return;
+    xOut = { text, name: fileSafe(info.name) + (md ? ".md" : ".loot.json"), type: md ? "text/markdown" : "application/json" };
+    $("xPreview").value = md ? text : (text.length > 4000 ? text.slice(0, 4000) + "\n…" : text);
+    $("xSize").textContent = `${shareEntries(xTarget).length} mods · ${(new Blob([text]).size / 1024).toFixed(1)} KB`;
+  }
+  ["xFmtMd", "xFmtJson", "xNotes", "xLocal", "xPic"].forEach((id) => $(id).addEventListener("change", refreshExport));
+  $("xClose").addEventListener("click", () => xdlg.close());
+  $("xDownload").addEventListener("click", () => {
+    const a = h("a", { href: URL.createObjectURL(new Blob([xOut.text], { type: xOut.type })), download: xOut.name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast(`Downloaded ${xOut.name}`);
+  });
+  $("xCopy").addEventListener("click", () => {
+    const fail = () => { $("xPreview").select(); toast("Couldn't copy automatically. The text is selected: press Ctrl+C."); };
+    try { navigator.clipboard.writeText(xOut.text).then(() => toast("Copied. Paste it wherever you're posting."), fail); } catch (e) { fail(); }
+  });
+
+  /* Bring in a shared file: matches the game by name and reuses mods already in that Library. */
+  async function importShare(p) {
+    const now = Date.now();
+    let g = null, gAdded = false;
+    if (p.game && typeof p.game.name === "string" && p.game.name.trim()) {
+      const gname = p.game.name.trim().slice(0, 80);
+      g = state.games.find((x) => x.name.toLowerCase() === gname.toLowerCase());
+      if (!g) { g = { id: newId(), name: gname, image: null, tags: [], createdAt: now }; state.games.push(g); gAdded = true; }
+    }
+    const colId = newId();
+    const scope = g ? g.id : "col:" + colId;
+    if (!g && !p.collection) throw new Error("That file has no game and no collection to bring in.");
+    const tagMap = new Map();
+    for (const t of normTags(arr(g ? p.game.tags : p.looseTags).map((x) => ({ ...x, id: x && x.name })))) {
+      const list = tagList(g ? g.id : null);
+      let m = list.find((x) => x.name.toLowerCase() === t.name.toLowerCase());
+      if (!m) { m = { id: newId(), name: t.name, color: t.color }; list.push(m); }
+      tagMap.set(t.name.toLowerCase(), m.id);
+    }
+    const tagIds = (names) => arr(names).map((n) => tagMap.get(String(n).toLowerCase()) || (() => {
+      const list = tagList(g ? g.id : null), nm = String(n).trim().slice(0, 40);
+      if (!nm) return null;
+      let m = list.find((x) => x.name.toLowerCase() === nm.toLowerCase());
+      if (!m) { m = { id: newId(), name: nm, color: TAG_COLORS[list.length % TAG_COLORS.length] }; list.push(m); }
+      tagMap.set(nm.toLowerCase(), m.id); return m.id;
+    })()).filter(Boolean);
+    const byKey = () => new Map(state.mods.filter((m) => m.scope === scope).map((m) => [modKey(m.url), m]));
+    const idMap = new Map(), fresh = [];
+    let added = 0, reused = 0;
+    for (const raw of arr(p.mods)) {
+      const url = raw && normUrl(raw.url);
+      if (!url) continue;
+      const ex = byKey().get(modKey(url));
+      if (ex) {
+        idMap.set(String(raw.id), ex.id); reused++;
+        for (const t of tagIds(raw.tags)) if (!ex.tags.includes(t)) ex.tags.push(t);
+        if (!ex.author && raw.author) ex.author = String(raw.author).slice(0, 80);
+        if (!ex.version && raw.version) ex.version = String(raw.version).slice(0, 40);
+        if (!ex.note && raw.note) ex.note = String(raw.note).slice(0, 600);
+        continue;
+      }
+      const m = { id: newId(), scope, url, title: String(raw.title || guessTitle(url)).slice(0, 200), author: String(raw.author || "").slice(0, 80),
+        tags: tagIds(raw.tags), requires: [], note: String(raw.note || "").slice(0, 600), version: String(raw.version || "").slice(0, 40), addedAt: now };
+      state.mods.push(m); fresh.push([m, raw]); idMap.set(String(raw.id), m.id); added++;
+    }
+    for (const [m, raw] of fresh) {
+      m.requires = arr(raw.requires).map((r) => {
+        if (r && r.id && idMap.has(String(r.id))) { const t = getMod(idMap.get(String(r.id))); return { id: t.id, name: linkLabel(t) }; }
+        const url = r && normUrl(r.url);
+        if (!url) return null;
+        let t = byKey().get(modKey(url));
+        if (!t) { t = addMod(scope, { url, title: String(r.name || guessTitle(url)).slice(0, 200) }).m; added++; }
+        return { id: t.id, name: linkLabel(t) };
+      }).filter((r) => r && r.id !== m.id);
+    }
+    let col = null;
+    if (p.collection && typeof p.collection.name === "string") {
+      const pc = p.collection;
+      let name = pc.name.trim().slice(0, 60) || "Imported collection";
+      if (state.collections.some((c) => c.name.toLowerCase() === name.toLowerCase() && (c.gameId || null) === (g ? g.id : null))) name = (name + " (shared)").slice(0, 60);
+      let icon = ""; try { icon = pc.iconSvg ? cleanSvg(pc.iconSvg) : ""; } catch (e) {}
+      col = { id: colId, name, gameId: g ? g.id : null, description: String(pc.description || "").slice(0, 500), iconSvg: icon,
+        color: COLORS.includes(pc.color) ? pc.color : "slate",
+        items: dedupeItems(arr(pc.items).map((i) => ({ modId: idMap.get(String(i && i.modId)), note: String((i && i.note) || "").slice(0, 600), addedAt: now }))),
+        createdAt: now, updatedAt: now };
+      state.collections.push(col);
+    }
+    markDirty(col ? `Import shared collection ${col.name}` : `Import shared ${g.name} Library`);
+    go(col ? { type: "col", id: col.id } : { type: "game", id: g.id });
+    toast(`Imported ${col ? `“${col.name}”` : `${g.name} Library`}: ${plural(added, "new mod")}${reused ? `, ${reused} already saved` : ""}${gAdded ? `, new game ${g.name}` : ""}`);
+    // Picture last: it's a separate upload, and only for a game that doesn't have one yet.
+    if (g && !g.image && p.game && typeof p.game.image === "string" && p.game.image.startsWith("data:image/")) {
+      try {
+        const blob = await resizeImage(await (await fetch(p.game.image)).blob());
+        g.image = await uploadImage(g.id, blob, g.name);
+        markDirty(`Add picture for ${g.name}`);
+        render();
+      } catch (e) { toast("Imported, but the game picture couldn't be uploaded. You can add one with Edit on the game."); }
+    }
+  }
 
   /* ===== paste-to-add ===== */
   document.addEventListener("paste", (ev) => {
