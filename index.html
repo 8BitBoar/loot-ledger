@@ -2329,6 +2329,22 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
     }
     function after(a, b) { return !!(a.compareDocumentPosition(b) & 4); }
     function keyOf(h) { var mm = h.match(/nexusmods\.com\/([^\/?#]+)\/mods\/(\d+)/i); if (mm) return "nx:" + mm[1].toLowerCase() + "/" + mm[2]; var st = h.match(/[?&]id=(\d+)/); if (/steamcommunity/.test(h) && st) return "st:" + st[1]; return h.split("#")[0]; }
+    function addLink(name, href) {
+      name = String(name || "").replace(/\s+/g, " ").trim();
+      if (!/^https?:/.test(href || "") || !name || keyOf(href) === keyOf(location.href)) return;
+      var mp = href.match(/nexusmods\.com\/([^\/?#]+)\/mods\/(\d+)/i);
+      if (mp) href = "https://www.nexusmods.com/" + mp[1] + "/mods/" + mp[2];
+      var k = keyOf(href);
+      for (var i = 0; i < d.r.length; i++) if (keyOf(d.r[i].url) === k) return;
+      if (d.r.length < 25) d.r.push({ name: name.slice(0, 80), url: href });
+    }
+    function walkDeps(o, depth) {
+      if (!o || typeof o !== "object" || depth > 8) return;
+      if (Array.isArray(o)) { for (var i = 0; i < o.length; i++) walkDeps(o[i], depth + 1); return; }
+      if (o.mod && typeof o.mod === "object" && o.mod.url) addLink(o.mod.name || o.name, o.mod.url);
+      else if (typeof o.url === "string" && typeof o.name === "string" && /\/mods\/\d+/.test(o.url)) addLink(o.name, o.url);
+      for (var key in o) if (key !== "mod" && o[key] && typeof o[key] === "object") walkDeps(o[key], depth + 1);
+    }
     function addReq(x, nexusOnly, hd) {
       var href = x.href || "";
       var lines = String(x.innerText || x.textContent || "").split("\n").map(function (l) { return l.trim(); }).filter(Boolean);
@@ -2353,10 +2369,19 @@ dialog::backdrop { background: rgba(10, 14, 12, .45); }
         if (m) d.a = m[1].trim();
         var vm = body.match(/\bVersion\s*:?\s*(v?\d[^\s]{0,28})/i);
         if (vm) d.v = vm[1].trim();
-        var cat = document.querySelectorAll("#breadcrumb a[href*='/categories/'], [class*='readcrumb'] a[href*='/categories/'], nav[aria-label*='readcrumb'] a[href*='/categories/']");
+        var cat = document.querySelectorAll("#breadcrumb a[href*='/categories/'], #breadcrumb a[href*='categoryName='], [class*='readcrumb'] a[href*='/categories/'], [class*='readcrumb'] a[href*='categoryName='], nav[aria-label*='readcrumb'] a[href*='categor']");
         if (cat.length) d.c = tx(cat[cat.length - 1]);
+        var wid = document.querySelectorAll("main-file-requirements, file-requirements, mod-download-modal, [download-links], [dependencies]");
+        for (var w = 0; w < wid.length; w++) {
+          var attrs = ["download-links", "dependencies", "requirements"];
+          for (var a2 = 0; a2 < attrs.length; a2++) {
+            var raw = wid[w].getAttribute(attrs[a2]);
+            if (!raw || raw.length < 3) continue;
+            try { var js = JSON.parse(raw); walkDeps(attrs[a2] === "download-links" ? (js.dependencies || js) : js, 0); } catch (e2) {}
+          }
+        }
         var REQ = /\b(requirements?|required|requires|dependencies|prerequisites)\b/i;
-        var OTHER = /requiring|permission|credits|install|changelog|change log|other mods|compatib|translation|known issues|\bbugs?\b|\bfaq\b|support|donat|features|^description$|^files$|^images$|^videos$|^posts$|^logs$|^stats$/i;
+        var OTHER = /requiring|using this|permission|credits|install|changelog|change log|other mods|compatib|translation|known issues|\bbugs?\b|\bfaq\b|support|donat|features|^description$|^files$|^images$|^videos$|^posts$|^logs$|^stats$/i;
         var all = document.body.querySelectorAll("*");
         var heads = [];
         for (var z = 0; z < all.length; z++) {
